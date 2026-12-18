@@ -62,6 +62,8 @@ docker run --rm --platform linux/arm64 \
       /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libEGL.so.1 \
       /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libGLX.so.0 \
       /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libOpenGL.so.0 \
+      /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libpulse.so.0 \
+      /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libpulse-simple.so.0 \
       /tmp/tx5dr-rootfs/usr/lib/aarch64-linux-gnu/libxkbcommon.so.0; do
       test -e "$library"
     done

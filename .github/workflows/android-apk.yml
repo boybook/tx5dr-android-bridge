@@ -130,6 +130,10 @@ jobs:
             ls -lh "$file"
           done
 
+      - name: Smoke test base runtime
+        shell: bash
+        run: ./tools/base-runtime-smoke.sh
+
       - name: Save generated runtime assets
         if: ${{ github.event.inputs.force_rebuild_assets == 'true' || steps.generated-assets.outputs.has_assets != 'true' }}
         uses: actions/cache/save@v4

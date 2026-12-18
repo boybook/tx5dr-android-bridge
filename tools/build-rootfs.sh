@@ -11,7 +11,7 @@ FROM --platform=linux/arm64 debian:trixie-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg xz-utils zstd tar procps bash sed coreutils \
-    libasound2t64 libasound2-dev libjack-jackd2-0 libjack-jackd2-dev \
+    libasound2t64 libasound2-dev libpulse0 libjack-jackd2-0 libjack-jackd2-dev \
     libegl1 libglx0 libopengl0 libxkbcommon0 \
     libstdc++6 libgcc-s1 libgfortran5 libfftw3-single3 libfftw3-dev \
     libhamlib4 libhamlib-dev build-essential pkg-config \
