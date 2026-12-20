@@ -89,3 +89,10 @@ The periodic `USB serial stats` log line includes `lineControlWrites` and
 printf '{"id":1,"op":"hello"}\n{"id":2,"op":"set","rts":true}\n{"id":3,"op":"set","rts":false}\n' \
   | socat - UNIX-CONNECT:/opt/tx5dr-data/runtime/sockets/serial-ttyUSB0-ctl.sock
 ```
+
+`tools/measure-serial-line-control.mjs` measures round-trip latency and jitter
+with the runtime's Node inside PRoot. Without `--toggle` it sends only `get`
+(no line changes); `--toggle` and `--cw --wpm N` drive a real line and key the
+transmitter, so use a dummy load or a disconnected keying interface. For CW the
+p99 edge round trip plus schedule lateness should stay well below one dit
+(60 ms at 20 WPM, 40 ms at 30 WPM).
