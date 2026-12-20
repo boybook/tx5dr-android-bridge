@@ -33,6 +33,7 @@ object AndroidUsbSerialBridge {
     private const val FRAME_CONFIG = 2
     private const val FRAME_CONTROL = 3
     private const val FRAME_STATUS = 4
+    private const val MAX_LINE_CONTROL_CLIENTS = 8
 
     private val listeners = CopyOnWriteArrayList<(UsbSerialStatus) -> Unit>()
     private val sessions = mutableMapOf<Int, SerialSession>()
@@ -160,6 +161,7 @@ object AndroidUsbSerialBridge {
             startSession(manager, candidate)?.let { session ->
                 sessions[candidate.device.virtualIndex] = session
                 session.serverThread = thread(name = "tx5dr-usb-serial-server-${candidate.device.virtualIndex}") { serverLoop(session) }
+                session.controlThread = thread(name = "tx5dr-usb-serial-ctl-${candidate.device.virtualIndex}") { controlLoop(session) }
                 startedOrRunning = true
             }
         }
@@ -263,7 +265,7 @@ object AndroidUsbSerialBridge {
                                 session.stats.recordUsbWrite(payload.size, elapsedMsSince(beforeWrite))
                             }
                             FRAME_CONFIG -> handleConfig(session.port, payload, session.device.path)
-                            FRAME_CONTROL -> handleControl(session.port, payload, session.device.path)
+                            FRAME_CONTROL -> handleControl(session, payload)
                             FRAME_STATUS -> LogBus.i(TAG, "serial helper status ${session.device.path}: ${payload.decodeToString()}")
                         }
                         session.stats.logIfDue(session.device.path)
@@ -310,14 +312,74 @@ object AndroidUsbSerialBridge {
         }
     }
 
-    private fun handleControl(serialPort: UsbSerialPort, payload: ByteArray, path: String) {
+    private fun handleControl(session: SerialSession, payload: ByteArray) {
         try {
             val json = JSONObject(payload.decodeToString())
-            if (json.has("dtr")) serialPort.setDTR(json.optBoolean("dtr"))
-            if (json.has("rts")) serialPort.setRTS(json.optBoolean("rts"))
-            LogBus.i(TAG, "USB serial control $path dtr=${json.opt("dtr")} rts=${json.opt("rts")}")
+            val dtr = if (json.has("dtr")) json.optBoolean("dtr") else null
+            val rts = if (json.has("rts")) json.optBoolean("rts") else null
+            session.lines.apply(dtr, rts)
+            LogBus.i(TAG, "USB serial control frame ${session.device.path} dtr=$dtr rts=$rts")
         } catch (error: Throwable) {
-            LogBus.w(TAG, "Invalid serial control frame for $path: ${error.message}")
+            LogBus.w(TAG, "Invalid serial control frame for ${session.device.path}: ${error.message}")
+        }
+    }
+
+    /**
+     * Serves the DTR/RTS line-control socket for one port. Each client runs on
+     * its own thread; line writes are serialized by [SerialLineState]. When the
+     * last client disconnects the asserted lines are released.
+     */
+    private fun controlLoop(session: SerialSession) {
+        val path = session.device.path
+        try {
+            AndroidUnixSocketServer(androidSocketFile(session.device.controlSocket)).use { server ->
+                session.controlServer = server
+                LogBus.i(TAG, "USB serial line control waiting on ${session.device.controlSocket} for $path")
+                while (session.running) {
+                    val socket = server.accept()
+                    if (!session.running) {
+                        runCatching { socket.close() }
+                        break
+                    }
+                    if (session.controlClients.size >= MAX_LINE_CONTROL_CLIENTS) {
+                        LogBus.w(TAG, "USB serial line control client limit reached for $path")
+                        runCatching { socket.close() }
+                        continue
+                    }
+                    session.controlClients.add(socket)
+                    LogBus.i(TAG, "USB serial line control client connected for $path (clients=${session.controlClients.size})")
+                    thread(name = "tx5dr-usb-serial-ctl-client-${session.device.virtualIndex}") {
+                        try {
+                            SerialLineControlConnection(
+                                input = socket.inputStream,
+                                output = socket.outputStream,
+                                state = session.lines,
+                                portPath = path,
+                                onApplied = { latencyMs ->
+                                    session.stats.recordLineControl(latencyMs)
+                                    session.stats.logIfDue(path)
+                                },
+                                onError = { message ->
+                                    session.stats.recordError()
+                                    LogBus.w(TAG, "USB serial line control $path: $message")
+                                },
+                            ).run()
+                        } catch (error: Throwable) {
+                            if (session.running) LogBus.w(TAG, "USB serial line control client failed for $path: ${error.message}")
+                        } finally {
+                            session.controlClients.remove(socket)
+                            runCatching { socket.close() }
+                            val levels = session.lines.levels()
+                            LogBus.i(TAG, "USB serial line control client disconnected for $path (clients=${session.controlClients.size}, dtr=${levels.dtr}, rts=${levels.rts})")
+                        }
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            if (session.running) {
+                session.stats.recordError()
+                LogBus.e(TAG, "USB serial line control server failed for $path", error)
+            }
         }
     }
 
@@ -349,6 +411,7 @@ object AndroidUsbSerialBridge {
                         virtualIndex = virtualIndex,
                         path = "/opt/tx5dr-data/android-dev/ttyUSB$virtualIndex",
                         bridgeSocket = "/opt/tx5dr-data/runtime/sockets/serial-ttyUSB$virtualIndex.sock",
+                        controlSocket = "/opt/tx5dr-data/runtime/sockets/serial-ttyUSB$virtualIndex-ctl.sock",
                         name = buildString {
                             append(device.productName ?: device.deviceName ?: "USB Serial")
                             append(" #$portNum")
@@ -431,6 +494,9 @@ object AndroidUsbSerialBridge {
                 .put("active", d.active)
                 .put("connected", d.connected)
                 .put("bridgeSocket", d.bridgeSocket)
+                .put("lineControl", JSONObject()
+                    .put("protocol", SerialLineControlProtocol.VERSION)
+                    .put("socket", d.controlSocket))
                 .put("error", d.error ?: JSONObject.NULL))
         }
         root.put("ports", arr)
@@ -480,6 +546,10 @@ object AndroidUsbSerialBridge {
         @Volatile var clientSocket: android.net.LocalSocket? = null
         @Volatile var serverThread: Thread? = null
         @Volatile var readThread: Thread? = null
+        @Volatile var controlServer: AndroidUnixSocketServer? = null
+        @Volatile var controlThread: Thread? = null
+        val controlClients = CopyOnWriteArrayList<android.net.LocalSocket>()
+        val lines = SerialLineState(UsbSerialLineDriver(port))
         @Volatile private var lastActivityAtMs = System.currentTimeMillis()
         val stats = SerialStats()
         val isAlive: Boolean get() = running && serverThread?.isAlive == true
@@ -497,11 +567,24 @@ object AndroidUsbSerialBridge {
             running = false
             try { clientSocket?.close() } catch (_: Throwable) {}
             try { serverSocket?.close() } catch (_: Throwable) {}
+            try { controlServer?.close() } catch (_: Throwable) {}
+            controlClients.forEach { client -> try { client.close() } catch (_: Throwable) {} }
+            // Closing the USB port does not drop DTR/RTS; release them first so PTT
+            // or a CW key cannot stay asserted after the bridge stops.
+            try { lines.releaseAll() } catch (error: Throwable) {
+                LogBus.w(TAG, "USB serial line release before close failed for ${device.path}: ${error.message}")
+            }
             try { port.close() } catch (_: Throwable) {}
             try { connection.close() } catch (_: Throwable) {}
             if (Thread.currentThread() != readThread) readThread?.join(500)
             if (Thread.currentThread() != serverThread) serverThread?.join(1500)
+            if (Thread.currentThread() != controlThread) controlThread?.join(500)
         }
+    }
+
+    private class UsbSerialLineDriver(private val port: UsbSerialPort) : SerialLineDriver {
+        override fun setDtr(value: Boolean) = port.setDTR(value)
+        override fun setRts(value: Boolean) = port.setRTS(value)
     }
 
     private class SerialStats {
@@ -517,7 +600,9 @@ object AndroidUsbSerialBridge {
         private var activePolls = 0L
         private var idlePolls = 0L
         private var errors = 0L
+        private var lineControlWrites = 0L
         private val usbReadLatency = LatencyWindow()
+        private val lineControlLatency = LatencyWindow()
         private val socketWriteLatency = LatencyWindow()
         private val usbWriteLatency = LatencyWindow()
 
@@ -547,6 +632,11 @@ object AndroidUsbSerialBridge {
             usbWriteLatency.record(writeMs)
         }
 
+        @Synchronized fun recordLineControl(latencyMs: Double) {
+            lineControlWrites += 1
+            lineControlLatency.record(latencyMs)
+        }
+
         @Synchronized fun recordError() {
             errors += 1
         }
@@ -558,9 +648,10 @@ object AndroidUsbSerialBridge {
             val read = usbReadLatency.snapshot()
             val socketWrite = socketWriteLatency.snapshot()
             val usbWrite = usbWriteLatency.snapshot()
+            val lineControl = lineControlLatency.snapshot()
             LogBus.i(
                 TAG,
-                "USB serial stats path=$path elapsed=${"%.1f".format(elapsedSeconds)}s readFrames=$usbReadFrames readBytes=$usbReadBytes readTimeouts=$usbReadTimeouts activePolls=$activePolls idlePolls=$idlePolls socketWriteFrames=$socketWriteFrames socketWriteBytes=$socketWriteBytes usbWriteFrames=$usbWriteFrames usbWriteBytes=$usbWriteBytes errors=$errors ${read.format("serialUsbRead")} ${socketWrite.format("serialSocketWrite")} ${usbWrite.format("serialUsbWrite")}"
+                "USB serial stats path=$path elapsed=${"%.1f".format(elapsedSeconds)}s readFrames=$usbReadFrames readBytes=$usbReadBytes readTimeouts=$usbReadTimeouts activePolls=$activePolls idlePolls=$idlePolls socketWriteFrames=$socketWriteFrames socketWriteBytes=$socketWriteBytes usbWriteFrames=$usbWriteFrames usbWriteBytes=$usbWriteBytes lineControlWrites=$lineControlWrites errors=$errors ${read.format("serialUsbRead")} ${socketWrite.format("serialSocketWrite")} ${usbWrite.format("serialUsbWrite")} ${lineControl.format("serialLineControl")}"
             )
             lastLoggedAt = now
         }
@@ -575,6 +666,7 @@ data class AndroidSerialDevice(
     val virtualIndex: Int,
     val path: String,
     val bridgeSocket: String,
+    val controlSocket: String,
     val name: String,
     val granted: Boolean,
     val active: Boolean = false,

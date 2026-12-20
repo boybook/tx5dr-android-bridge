@@ -77,6 +77,7 @@ Android app (Kotlin + Compose Material 3)
   AndroidUsbSerialBridge
     - USB Host API permission and device discovery
     - Unix socket framed serial bridges under runtime/tx5dr-data/runtime/sockets/
+    - per-port DTR/RTS line-control sockets (docs/serial-line-control.md)
 
 App private files directory
   runtime/rootfs/                 Debian 13 minbase rootfs
@@ -343,7 +344,9 @@ adb shell run-as com.tx5dr.bridge cat files/runtime/tx5dr-data/runtime/android-s
 adb shell run-as com.tx5dr.bridge ls -l files/runtime/tx5dr-data/android-dev
 ```
 
-Inside PRoot, Hamlib should use `/opt/tx5dr-data/android-dev/ttyUSB0` as the serial path. The helper forwards byte data and polls PTY termios changes to update baud/data bits/stop bits/parity on Android. DTR/RTS over PTY modem ioctls is experimental; if Android logs do not show control changes, use CAT PTT first and treat DTR/RTS/CW as a future dedicated host-control backend.
+Inside PRoot, Hamlib should use `/opt/tx5dr-data/android-dev/ttyUSB0` as the serial path. The helper forwards byte data and polls PTY termios changes to update baud/data bits/stop bits/parity on Android.
+
+Linux PTYs have no modem-control lines, so DTR/RTS (PTT, CW keying, interface power) use a separate per-port socket, `serial-ttyUSB<n>-ctl.sock`, served by `AndroidUsbSerialBridge` and announced as `lineControl` in `android-serial-devices.json`. TX-5DR drives it instead of Hamlib's DTR/RTS ioctls. See [docs/serial-line-control.md](docs/serial-line-control.md).
 
 ## Open Source License
 
@@ -363,7 +366,7 @@ When distributing modified APKs, provide the corresponding source for this repos
 - Only arm64 real Android 9+ devices are targeted. Some Android TV boxes use ARMv8 chips but ship a 32-bit Android userspace (`armeabi-v7a`/`zygote32`); those devices cannot run the current arm64 PRoot/rootfs runtime.
 - No Play Store compliance, AAB release, or stable channel has been done.
 - Runtime self-update is implemented for the TX-5DR runtime; APK self-update installation is not implemented yet.
-- USB serial bridge is experimental: CAT byte I/O and termios baud/parity sync are implemented; DTR/RTS/CW over PTY modem lines still needs hardware validation.
+- USB serial bridge is experimental: CAT byte I/O and termios baud/parity sync are implemented; DTR/RTS line control (PTT, CW keying) uses a dedicated socket and still needs hardware validation of latency and keying timing.
 - Rootfs and runtime assets are large; generated assets are built in CI/cache instead of committed to Git.
 - LAN browser access requires the client to be on a reachable network: either connected to the phone hotspot or on the same Wi-Fi. Wi-Fi AP isolation, cellular carrier addresses, VPNs, and aggressive vendor background limits can block inbound access.
 - LAN URLs never include the admin token. The embedded WebView uses local `127.0.0.1` with token injection, while LAN browsers must use the normal auth flow.

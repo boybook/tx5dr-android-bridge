@@ -110,4 +110,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("org.apache.commons:commons-compress:1.26.2")
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests; android.jar only ships stubs.
+    testImplementation("org.json:json:20240303")
 }
