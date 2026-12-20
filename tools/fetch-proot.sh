@@ -21,6 +21,9 @@ fi
 TMP="${TMPDIR:-/tmp}/tx5dr-proot.$$"
 mkdir -p "$TMP" "$(dirname "$OUT")" "$JNI_DIR"
 trap 'rm -rf "$TMP"' EXIT
+ASSET_DIR="$ROOT_DIR/app/src/main/assets/proot"
+# shellcheck source=tools/pinned-native-assets.sh
+source "$ROOT_DIR/tools/pinned-native-assets.sh"
 
 extract_deb_data() {
   local deb="$1"
@@ -54,8 +57,16 @@ for URL in "${URLS[@]}"; do
   fi
 done
 if [[ "$downloaded" != "1" ]]; then
-  echo "Failed to download proot. Set PROOT_DEB_URL to a reachable aarch64 proot .deb." >&2
-  exit 1
+  echo "proot .deb unavailable; using the pinned binaries from the published APK" >&2
+  extract_pinned lib/arm64-v8a/libproot_exec.so "$OUT" "$ASSET_DIR/proot-arm64.sha256"
+  cp "$OUT" "$JNI_OUT"
+  chmod 0755 "$JNI_OUT"
+  extract_pinned lib/arm64-v8a/libproot_loader.so "$JNI_DIR/libproot_loader.so" "$ASSET_DIR/proot-loader-arm64.sha256"
+  extract_pinned lib/arm64-v8a/libproot_loader32.so "$JNI_DIR/libproot_loader32.so" "$ASSET_DIR/proot-loader32-arm.sha256"
+  extract_pinned lib/arm64-v8a/libtalloc.so "$JNI_DIR/libtalloc.so" "$ASSET_DIR/libtalloc.so.sha256"
+  echo "Fetched pinned proot to $OUT"
+  echo "Fetched pinned proot native dependencies to $JNI_DIR"
+  exit 0
 fi
 extract_deb_data "$TMP/proot.deb" "$TMP/proot"
 PROOT_DATA="$TMP/proot/data"
@@ -86,17 +97,18 @@ for URL in "${TALLOC_URLS[@]}"; do
     break
   fi
 done
-if [[ "$downloaded" != "1" ]]; then
-  echo "Failed to download libtalloc. Set LIBTALLOC_DEB_URL to a reachable aarch64 libtalloc .deb." >&2
-  exit 1
-fi
-extract_deb_data "$TMP/libtalloc.deb" "$TMP/talloc"
-TALLOC_SRC="$(find "$TMP/talloc/data" -type f -name 'libtalloc.so*' | head -1)"
-[ -n "$TALLOC_SRC" ] || { echo "libtalloc.so not found in deb" >&2; exit 1; }
 # Gradle only packages native libraries named lib*.so, so the versioned SONAME
 # is recreated at runtime as libtalloc.so.2 -> nativeLibraryDir/libtalloc.so.
-cp "$TALLOC_SRC" "$JNI_DIR/libtalloc.so"
-chmod 0755 "$JNI_DIR/libtalloc.so"
+if [[ "$downloaded" == "1" ]]; then
+  extract_deb_data "$TMP/libtalloc.deb" "$TMP/talloc"
+  TALLOC_SRC="$(find "$TMP/talloc/data" -type f -name 'libtalloc.so*' | head -1)"
+  [ -n "$TALLOC_SRC" ] || { echo "libtalloc.so not found in deb" >&2; exit 1; }
+  cp "$TALLOC_SRC" "$JNI_DIR/libtalloc.so"
+  chmod 0755 "$JNI_DIR/libtalloc.so"
+else
+  echo "libtalloc .deb unavailable; using the pinned binary from the published APK" >&2
+  extract_pinned lib/arm64-v8a/libtalloc.so "$JNI_DIR/libtalloc.so" "$ASSET_DIR/libtalloc.so.sha256"
+fi
 
 shasum -a 256 "$OUT" | awk '{print $1 "  proot-arm64"}' | tee "$ROOT_DIR/app/src/main/assets/proot/proot-arm64.sha256"
 shasum -a 256 "$JNI_DIR/libproot_loader.so" | awk '{print $1 "  libproot_loader.so"}' | tee "$ROOT_DIR/app/src/main/assets/proot/proot-loader-arm64.sha256"

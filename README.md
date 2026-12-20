@@ -138,6 +138,14 @@ cd /Users/fangyizhou/Documents/coding/tx5dr-android-bridge
 ./gradlew assembleDebug
 ```
 
+`fetch-proot.sh` and `fetch-zstd.sh` download pinned Termux packages. Termux
+removes superseded versions from its pool, so once those URLs return 404 the
+scripts take the same binaries from the published 1.0.0 APK
+(`tools/pinned-native-assets.sh`) and accept each file only if it matches the
+sha256 committed under `app/src/main/assets/proot/`. Moving to a newer proot or
+zstd is a deliberate change: update the URLs and the committed checksums
+together, then test on a device.
+
 The generated Debian base can be checked independently on an arm64 Docker VM:
 
 ```bash

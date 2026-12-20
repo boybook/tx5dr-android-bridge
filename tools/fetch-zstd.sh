@@ -13,6 +13,9 @@ if [[ -z "${ZSTD_DEB_URL:-}" ]]; then URLS=("${DEFAULT_ZSTD_URLS[@]}"); fi
 TMP="${TMPDIR:-/tmp}/tx5dr-zstd.$$"
 mkdir -p "$TMP" "$(dirname "$OUT")" "$(dirname "$JNI_OUT")"
 trap 'rm -rf "$TMP"' EXIT
+ASSET_DIR="$ROOT_DIR/app/src/main/assets/proot"
+# shellcheck source=tools/pinned-native-assets.sh
+source "$ROOT_DIR/tools/pinned-native-assets.sh"
 
 extract_deb_data() {
   local deb="$1"
@@ -43,8 +46,13 @@ for URL in "${URLS[@]}"; do
   if curl -fL "$URL" -o "$TMP/zstd.deb"; then downloaded=1; break; fi
 done
 if [[ "$downloaded" != "1" ]]; then
-  echo "Failed to download zstd. Set ZSTD_DEB_URL to a reachable aarch64 zstd .deb." >&2
-  exit 1
+  echo "zstd .deb unavailable; using the pinned binaries from the published APK" >&2
+  extract_pinned lib/arm64-v8a/libzstd_exec.so "$OUT" "$ASSET_DIR/zstd-arm64.sha256"
+  cp "$OUT" "$JNI_OUT"
+  chmod 0755 "$JNI_OUT"
+  extract_pinned lib/arm64-v8a/libzstd.so "$(dirname "$JNI_OUT")/libzstd.so" "$ASSET_DIR/libzstd.so.sha256"
+  echo "Fetched pinned zstd to $OUT"
+  exit 0
 fi
 extract_deb_data "$TMP/zstd.deb" "$TMP/zstd"
 ZSTD_DATA="$TMP/zstd/data"
